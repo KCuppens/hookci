@@ -444,20 +444,24 @@ function jobRow(job: JobLogRow, base: string, runId: string, now: number, runSta
 	const elapsed = running && job.duration_ms === null && startedAt !== null && startedAt <= now ? now - startedAt : null;
 	const duration =
 		elapsed !== null ? `<span class="du" data-ms="${elapsed}">${e(durationText(elapsed))}</span>` : `<span class="du">${job.duration_ms === null ? dash() : e(durationText(job.duration_ms))}</span>`;
-	const tail = running
-		? `<pre class="lg" data-tail="${e(`${base}/runs/${encodeURIComponent(runId)}/logs/${encodeURIComponent(job.name)}/stream`)}" data-wait="${e(D.liveWait)}"></pre>`
-		: job.log_key !== null
-			? `<pre class="lg" data-log="${e(`${base}/runs/${encodeURIComponent(runId)}/logs/${encodeURIComponent(job.name)}`)}" data-wait="${e(D.logLoading)}"></pre>`
-			: "";
+	const deployed = job.deploy_run_id != null;
+	const tail = deployed
+		? ""
+		: running
+			? `<pre class="lg" data-tail="${e(`${base}/runs/${encodeURIComponent(runId)}/logs/${encodeURIComponent(job.name)}/stream`)}" data-wait="${e(D.liveWait)}"></pre>`
+			: job.log_key !== null
+				? `<pre class="lg" data-log="${e(`${base}/runs/${encodeURIComponent(runId)}/logs/${encodeURIComponent(job.name)}`)}" data-wait="${e(D.logLoading)}"></pre>`
+				: "";
 	const detail = [stepLine, stepName, stepFor].filter((x): x is string => x !== null);
-	const href = logHref(base, runId, job.name);
-	const log =
-		job.log_key === null
+	const href = deployed ? `${base}/runs/${encodeURIComponent(job.deploy_run_id ?? "")}` : logHref(base, runId, job.name);
+	const log = deployed
+		? `<a class="bt" href="${e(href)}">${e(T.viewDeploy)}</a>`
+		: job.log_key === null
 			? `<span class="bt off" title="${e(D.noLogYet)}">${e(T.viewLog)}</span>`
 			: `<a class="bt" href="${e(href)}">${e(T.viewLog)}</a>`;
 	const more = [
 		D.state[job.state] ?? job.state,
-		job.log_key !== null && job.log_bytes !== null ? `${job.log_bytes} bytes` : D.noLogYet,
+		deployed ? null : job.log_key !== null && job.log_bytes !== null ? `${job.log_bytes} bytes` : D.noLogYet,
 		job.log_key !== null && job.log_truncated === 1 ? D.logTruncated(QUOTAS.logBytes / 1_048_576) : null,
 	].filter((x): x is string => x !== null);
 	const isSetup = job.name === SETUP_JOB;

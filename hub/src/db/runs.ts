@@ -376,6 +376,8 @@ export interface JobLogRow extends JobRow {
 	log_truncated: number;
 	/** 1 when the repo keeps its logs on the agent (`logs: local`): nothing is uploaded. */
 	logs_local: number;
+	/** Set on the `deploy:<env>` row a checks run shows for a deployment: the deploy run it mirrors, which holds the logs. */
+	deploy_run_id?: string | null;
 }
 
 /** The run's jobs in the order they were planned; empty when the run is not this installation's. */
