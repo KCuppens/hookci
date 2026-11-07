@@ -24,6 +24,7 @@ import {
 	newestRunRowid,
 	type RunFilter,
 } from "../db/overview";
+import { listDeployJobs } from "../db/deploy-jobs";
 import { getNextAttempt, getRunListRow, listJobsOfRun, type RunListRow } from "../db/runs";
 import { type TenantDb, tenantDb } from "../db/tenant";
 import { systemClock } from "../do/clock";
@@ -225,7 +226,8 @@ export async function dashboardRun(c: AppContext): Promise<Response> {
 	const runId = c.req.param("runId") ?? "";
 	const run = await getRunListRow(scope.t, runId);
 	if (!run) return notFoundPage();
-	const [jobs, next] = await Promise.all([listJobsOfRun(scope.t, runId), getNextAttempt(scope.t, run)]);
+	const [ownJobs, deployJobs, next] = await Promise.all([listJobsOfRun(scope.t, runId), listDeployJobs(scope.t, run), getNextAttempt(scope.t, run)]);
+	const jobs = [...ownJobs, ...deployJobs];
 	const now = (c.env.__TEST_CLOCK ?? systemClock).now();
 	const chrome = await dashboardChrome(c, scope.session);
 	const view = await runActionsView(c.env, c.req.raw, run, chrome.chrome?.csrf ?? null);

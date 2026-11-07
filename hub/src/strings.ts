@@ -786,6 +786,7 @@ export const S = {
 			setupStage: (name: string, index: number, total: number | null) => `Setting up${total === null ? "" : `: step ${index + 1} of ${total}`}. ${name}`,
 			notStarted: "Not started",
 			viewLog: "View log",
+			viewDeploy: "View deploy",
 			commit: "Commit",
 			changedFiles: "Changed files",
 			moreFiles: (n: number) => `and ${n} more`,

@@ -10,6 +10,7 @@ import { z } from "zod";
 import { listAgents } from "../db/agents";
 import { listRunsFiltered } from "../db/overview";
 import { getRepo, getRepoByFullName, listRepos } from "../db/repos";
+import { listDeployJobs } from "../db/deploy-jobs";
 import { type RunListRow, getJobOfRun, getRunListRow, isRunId, listJobsOfRun, listRunsPage } from "../db/runs";
 import { type TenantDb, tenantDb } from "../db/tenant";
 import type { Env } from "../env";
@@ -88,7 +89,7 @@ export function registerMcpTools(server: McpServer, env: Env, installationId: nu
 		async ({ run_id }) => {
 			const run = await resolveRun(t, run_id);
 			if (!run) return textResult({ error: "not_found" }, true);
-			const jobs = await listJobsOfRun(t, run_id);
+			const jobs = [...(await listJobsOfRun(t, run_id)), ...(await listDeployJobs(t, run))];
 			return textResult({
 				...formatRun(run),
 				reason: run.reason,
