@@ -1,10 +1,12 @@
 // GitHub webhook dispatch: one handler per X-GitHub-Event the hub acts on.
 // Events without a handler are recorded and otherwise ignored.
 
+import { dispatchImmediateDeploys } from "../deploy/chain";
 import { setDefaultBranch } from "../db/repos";
 import { tenantDb } from "../db/tenant";
 import type { Env } from "../env";
 import { normalize } from "../github/normalize";
+import { reportError } from "../observability";
 import type { WaitUntil } from "../sinks";
 import { routeTrigger } from "./route";
 
@@ -31,6 +33,13 @@ async function onTriggerEvent(env: Env, event: "pull_request" | "push", payload:
 	if (!trig) return { status: "processed" };
 	await setDefaultBranch(tenantDb(env.DB, trig.installationId), trig.repoId, trig.defaultBranch);
 	const outcome = await routeTrigger(env, trig, ctx);
+	if (event === "push" && "triggers" in outcome) {
+		ctx.waitUntil(
+			dispatchImmediateDeploys(env, trig, outcome.triggers).catch((err: unknown) =>
+				reportError(err, { installation_id: trig.installationId, repo: trig.repo, sha: trig.sha, op: "deploy_immediate" }),
+			),
+		);
+	}
 	if (outcome.kind === "deleted" || outcome.kind === "unknown_installation" || outcome.kind === "not_wanted" || outcome.kind === "no_config") {
 		return { status: "dropped", note: outcome.kind };
 	}

@@ -17,9 +17,11 @@ export interface RepoTriggers {
 	pushBranches: string[] | null;
 	/** deployments.<env>.on.push of each env that names one. */
 	deployBranches: Record<string, string>;
+	/** deployments.<env>.on.after of each env in deployBranches; "checks" when unset. */
+	deployAfter: Record<string, "checks" | "none">;
 }
 
-const DEFAULTS: RepoTriggers = { pullRequest: true, pushBranches: null, deployBranches: {} };
+const DEFAULTS: RepoTriggers = { pullRequest: true, pushBranches: null, deployBranches: {}, deployAfter: {} };
 
 type Json = Record<string, unknown>;
 
@@ -39,14 +41,20 @@ export function readRepoTriggers(text: string | null): RepoTriggers {
 	const on = obj(obj(obj(doc)?.checks)?.on);
 	const branches = obj(on?.push)?.branches;
 	const deployBranches: Record<string, string> = {};
+	const deployAfter: Record<string, "checks" | "none"> = {};
 	for (const [name, dep] of Object.entries(obj(obj(doc)?.deployments) ?? {})) {
-		const push = obj(obj(dep)?.on)?.push;
-		if (typeof push === "string" && push !== "") deployBranches[name] = push;
+		const depOn = obj(obj(dep)?.on);
+		const push = depOn?.push;
+		if (typeof push === "string" && push !== "") {
+			deployBranches[name] = push;
+			deployAfter[name] = depOn?.after === "none" ? "none" : "checks";
+		}
 	}
 	return {
 		pullRequest: typeof on?.pull_request === "boolean" ? on.pull_request : DEFAULTS.pullRequest,
 		pushBranches: Array.isArray(branches) && branches.every((b) => typeof b === "string") ? branches : null,
 		deployBranches,
+		deployAfter,
 	};
 }
 

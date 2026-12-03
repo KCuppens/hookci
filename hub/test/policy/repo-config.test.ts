@@ -43,6 +43,13 @@ describe("triggerWanted", () => {
     expect(triggerWanted(cfg, push("stable"))).toBe(true);
   });
 
+  it("reads a deployment's on.after, defaulting to checks", () => {
+    const cfg = readRepoTriggers(
+      "deployments:\n  prod:\n    on:\n      push: stable\n      after: none\n  staging:\n    on:\n      push: develop\n",
+    );
+    expect(cfg.deployAfter).toEqual({ prod: "none", staging: "checks" });
+  });
+
   it("ignores a branch list with non-string items", () => {
     expect(readRepoTriggers("checks:\n  on:\n    push:\n      branches: [1, main]\n").pushBranches).toBeNull();
   });

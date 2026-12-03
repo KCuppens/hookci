@@ -269,7 +269,7 @@ describe("pairing", () => {
       ctx,
     );
     await waitOnExecutionContext(ctx).finally(github.restore);
-    expect(outcome).toEqual({ kind: "no_agent" });
+    expect(outcome).toMatchObject({ kind: "no_agent" });
   });
 
   it("redeem per-IP limit", async () => {

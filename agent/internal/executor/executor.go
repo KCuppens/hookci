@@ -115,6 +115,11 @@ type Options struct {
 	// The daemon builds one Executor per run with that run's pull request
 	// base and the repo's default branch.
 	CacheFallback []string
+	// ChangedFiles is the run's changed files, nil when they are unknown
+	// this run. The daemon fetches them once (applyPaths) and passes the
+	// same list here; setup writes them to a file outside the checkout and
+	// RunJob points HOOKCI_CHANGED_FILES at it.
+	ChangedFiles []string
 	// Policy is what the runs of this Executor may do; the daemon builds
 	// one Executor per run with the policy of that run's trust.
 	Policy        RunPolicy
@@ -146,6 +151,11 @@ type runState struct {
 	redactor *redact.Redactor
 	setupLog *logpipe.Pipe // executor lines: egress decisions, cache and teardown notes
 	log      *slog.Logger
+
+	// changedFiles is the run's changed files, nil when unknown.
+	// changedFilesPath is where setup wrote them, "" until it does.
+	changedFiles     []string
+	changedFilesPath string
 
 	release    func() // mirror shared-clone release
 	proxy      Proxy
@@ -232,9 +242,10 @@ func (e *Executor) state(runID string) (*runState, error) {
 // outcome of a failed setup carries the tail of that log for the setup job.
 func (e *Executor) RunSetup(ctx context.Context, run store.Run) (scheduler.JobOutcome, error) {
 	rs := &runState{
-		run:     run,
-		trusted: strings.HasPrefix(run.TrustDomain, "trusted:"),
-		log:     e.o.Logger.With("run", run.ID),
+		run:          run,
+		trusted:      strings.HasPrefix(run.TrustDomain, "trusted:"),
+		log:          e.o.Logger.With("run", run.ID),
+		changedFiles: e.o.ChangedFiles,
 	}
 	e.mu.Lock()
 	if _, dup := e.runs[run.ID]; dup {
@@ -282,6 +293,13 @@ func (e *Executor) setup(ctx context.Context, rs *runState) error {
 		return err
 	}
 	rs.dir = dir
+	if rs.changedFiles != nil {
+		path, err := writeChangedFiles(dir, rs.changedFiles)
+		if err != nil {
+			return fmt.Errorf("changed files: %w", err)
+		}
+		rs.changedFilesPath = path
+	}
 	// Until the config names the secrets, only the builtin patterns apply.
 	if err := rs.openSetupLog(nil, e.o.Mirror, e.o.Clock); err != nil {
 		return err
@@ -347,6 +365,23 @@ func (e *Executor) setup(ctx context.Context, rs *runState) error {
 		return err
 	}
 	return e.runSetupSteps(ctx, rs)
+}
+
+// changedFilesName is the file HOOKCI_CHANGED_FILES points at.
+const changedFilesName = "changed-files"
+
+// writeChangedFiles writes files, one per line, to a file in dir.Tmp() (so
+// it is outside the checkout and readable by the job) and returns its path.
+func writeChangedFiles(dir RunDir, files []string) (string, error) {
+	path := filepath.Join(dir.Tmp(), changedFilesName)
+	content := strings.Join(files, "\n")
+	if len(files) > 0 {
+		content += "\n"
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		return "", err
+	}
+	return path, nil
 }
 
 // stage tells the hub which setup stage the run is in, runs it, and logs how
@@ -818,13 +853,14 @@ func (e *Executor) execute(ctx context.Context, rs *runState, job, script string
 		Argv:  []string{"/bin/sh", "-ec", script},
 		Dir:   rs.dir.Src(),
 		Env: BuildJobEnv(EnvInput{
-			Run:         rs.run,
-			Job:         job,
-			Dir:         rs.dir,
-			ProxyEnv:    rs.proxyEnv,
-			ServiceEnv:  rs.serviceEnv,
-			InheritPATH: e.o.Isolation.Name() == "none",
-			CPUs:        lim.CPUs,
+			Run:          rs.run,
+			Job:          job,
+			Dir:          rs.dir,
+			ProxyEnv:     rs.proxyEnv,
+			ServiceEnv:   rs.serviceEnv,
+			InheritPATH:  e.o.Isolation.Name() == "none",
+			CPUs:         lim.CPUs,
+			ChangedFiles: rs.changedFilesPath,
 		}),
 		Limits:         lim,
 		NetNSPath:      nsPath,

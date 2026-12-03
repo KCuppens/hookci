@@ -11,9 +11,10 @@ import { tenantDb } from "../db/tenant";
 import type { Env } from "../env";
 import { HubError } from "../errors";
 import type { CheckRunConclusion } from "../github/types";
+import type { HubTrigger } from "../github/normalize";
 import { PROVIDER_TIMEOUT_MS } from "../http";
 import { logEvent, reportError } from "../observability";
-import { fetchRepoConfig, readRepoTriggers } from "../policy/repo-config";
+import { fetchRepoConfig, readRepoTriggers, type RepoTriggers } from "../policy/repo-config";
 import type { RunView } from "../sinks/types";
 import type { TriggerRequest } from "../webhook/route";
 import { renderRejected, reopenDeployRender } from "./render";
@@ -106,6 +107,50 @@ export async function onCheckConcluded(env: Env, c: CheckConclusion): Promise<nu
 			event: "push",
 			attempt: 1,
 			checksRunId: c.checksRunId,
+		});
+		if (!duplicate) sent++;
+	}
+	return sent;
+}
+
+/**
+ * Sends the push-time deploy trigger for every deploy env configured
+ * `on.after: none` whose on.push branch is the pushed branch, without
+ * waiting for its checks run to conclude (checks still run through the
+ * normal push trigger). triggers is the RepoTriggers already parsed from
+ * the push's own .hookci.yml, so this makes no extra GitHub calls. Returns
+ * how many were sent; duplicates, caught by dispatchDeployTrigger's
+ * (repo, sha, env, attempt) key, are not counted.
+ */
+export async function dispatchImmediateDeploys(
+	env: Env,
+	trig: Pick<HubTrigger, "installationId" | "repo" | "sha" | "ref">,
+	triggers: RepoTriggers,
+): Promise<number> {
+	const t = tenantDb(env.DB, trig.installationId);
+	const repo = await getRepoByFullName(t, trig.repo);
+	if (!repo) return 0;
+	const bindings = await t.all<BindingRow>(
+		"SELECT * FROM repo_bindings WHERE installation_id = ?1 AND repo_id = ?2 AND target LIKE 'deploy:%' ORDER BY target",
+		repo.repo_id,
+	);
+	const branch = trig.ref.replace(/^refs\/heads\//, "");
+	let sent = 0;
+	for (const binding of bindings) {
+		const envName = deployEnv(binding.target);
+		if (envName === null) continue;
+		if (triggers.deployAfter[envName] !== "none") continue;
+		if (triggers.deployBranches[envName] !== branch) continue;
+		const { duplicate } = await dispatchDeployTrigger(env, {
+			installationId: trig.installationId,
+			repo: repo.full_name,
+			sha: trig.sha,
+			ref: trig.ref,
+			envName,
+			agentId: binding.agent_id,
+			event: "push",
+			attempt: 1,
+			checksRunId: null,
 		});
 		if (!duplicate) sent++;
 	}

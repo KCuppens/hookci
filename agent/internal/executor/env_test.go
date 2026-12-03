@@ -81,6 +81,17 @@ func TestBuildJobEnvBaseSHAOnlyForPR(t *testing.T) {
 	}
 }
 
+func TestBuildJobEnvChangedFiles(t *testing.T) {
+	if _, ok := envValue(BuildJobEnv(pushInput()), "HOOKCI_CHANGED_FILES"); ok {
+		t.Fatal("unknown changed files has HOOKCI_CHANGED_FILES")
+	}
+	in := pushInput()
+	in.ChangedFiles = "/run/tmp/changed-files"
+	if got, ok := envValue(BuildJobEnv(in), "HOOKCI_CHANGED_FILES"); !ok || got != "/run/tmp/changed-files" {
+		t.Fatalf("HOOKCI_CHANGED_FILES = %q, %v; want /run/tmp/changed-files", got, ok)
+	}
+}
+
 func TestBuildJobEnvNoSecrets(t *testing.T) {
 	t.Setenv("DOCKER_HOST", "unix:///var/run/docker.sock")
 	t.Setenv("SSH_AUTH_SOCK", "/tmp/ssh-agent.sock")
