@@ -6,7 +6,6 @@ import { upsertInstallation } from "../src/db/installations";
 import { upsertRepos } from "../src/db/repos";
 import { tenantDb } from "../src/db/tenant";
 import { type CheckConclusion, chainDeploys, dispatchImmediateDeploys, latestDeployTrigger, onCheckConcluded } from "../src/deploy/chain";
-import { readRepoTriggers } from "../src/policy/repo-config";
 import type { Env } from "../src/env";
 import type { RunView } from "../src/sinks/types";
 import type { TriggerRequest } from "../src/webhook/route";
@@ -96,12 +95,12 @@ describe("deploy chain", () => {
   describe("dispatchImmediateDeploys", () => {
     const push = { installationId: INSTALLATION, repo: "acme/widgets", sha: SHA, ref: "refs/heads/main" };
 
-    it("sends an env configured on.after: none on push, without a checks_run_id", async () => {
+    it("sends an env configured on.after: none on the default branch, without a checks_run_id", async () => {
       const agent = await seedAgent(INSTALLATION);
       await bind(tenantDb(env.DB, INSTALLATION), REPO, "deploy:staging", agent.agentId);
-      const triggers = readRepoTriggers("deployments:\n  staging:\n    on:\n      push: main\n      after: none\n");
+      github.files["acme/widgets@refs/heads/main:.hookci.yml"] = "deployments:\n  staging:\n    on:\n      push: main\n      after: none\n";
 
-      expect(await dispatchImmediateDeploys(env, push, triggers)).toBe(1);
+      expect(await dispatchImmediateDeploys(env, push)).toBe(1);
 
       const rows = await deployRows();
       expect(rows).toHaveLength(1);
@@ -112,29 +111,39 @@ describe("deploy chain", () => {
     it("skips an env left at the default on.after: checks", async () => {
       const agent = await seedAgent(INSTALLATION);
       await bind(tenantDb(env.DB, INSTALLATION), REPO, "deploy:staging", agent.agentId);
-      const triggers = readRepoTriggers("deployments:\n  staging:\n    on:\n      push: main\n");
+      github.files["acme/widgets@refs/heads/main:.hookci.yml"] = "deployments:\n  staging:\n    on:\n      push: main\n";
 
-      expect(await dispatchImmediateDeploys(env, push, triggers)).toBe(0);
+      expect(await dispatchImmediateDeploys(env, push)).toBe(0);
       expect(await deployRows()).toEqual([]);
     });
 
     it("skips an env whose on.push branch does not match the pushed branch", async () => {
       const agent = await seedAgent(INSTALLATION);
       await bind(tenantDb(env.DB, INSTALLATION), REPO, "deploy:staging", agent.agentId);
-      const triggers = readRepoTriggers("deployments:\n  staging:\n    on:\n      push: develop\n      after: none\n");
+      github.files["acme/widgets@refs/heads/main:.hookci.yml"] = "deployments:\n  staging:\n    on:\n      push: develop\n      after: none\n";
 
-      expect(await dispatchImmediateDeploys(env, push, triggers)).toBe(0);
+      expect(await dispatchImmediateDeploys(env, push)).toBe(0);
       expect(await deployRows()).toEqual([]);
     });
 
     it("does not double-dispatch once the checks run later concludes", async () => {
       const agent = await seedAgent(INSTALLATION);
       await bind(tenantDb(env.DB, INSTALLATION), REPO, "deploy:staging", agent.agentId);
-      const triggers = readRepoTriggers("deployments:\n  staging:\n    on:\n      push: main\n      after: none\n");
+      github.files["acme/widgets@refs/heads/main:.hookci.yml"] = "deployments:\n  staging:\n    on:\n      push: main\n      after: none\n";
 
-      expect(await dispatchImmediateDeploys(env, push, triggers)).toBe(1);
+      expect(await dispatchImmediateDeploys(env, push)).toBe(1);
       expect(await onCheckConcluded(env, PUSH_SUCCESS)).toBe(0);
       expect(await deployRows()).toHaveLength(1);
+    });
+
+    it("ignores on.after: none in the pushed commit's own config; the default branch decides", async () => {
+      const agent = await seedAgent(INSTALLATION);
+      await bind(tenantDb(env.DB, INSTALLATION), REPO, "deploy:staging", agent.agentId);
+      github.files[`acme/widgets@${SHA}:.hookci.yml`] = "deployments:\n  staging:\n    on:\n      push: main\n      after: none\n";
+      github.files["acme/widgets@refs/heads/main:.hookci.yml"] = "deployments:\n  staging:\n    on:\n      push: main\n";
+
+      expect(await dispatchImmediateDeploys(env, push)).toBe(0);
+      expect(await deployRows()).toEqual([]);
     });
   });
 
