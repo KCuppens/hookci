@@ -50,7 +50,7 @@ func newHarnessPool(t *testing.T, src *fakeSource, runner *fakeRunner, pool *cap
 	noHub := func(context.Context) (hubclient.HubInfo, error) {
 		return hubclient.HubInfo{}, errors.New("hub unreachable")
 	}
-	h.d = New(conf, st, exec, Options{StateDir: stateDir, Dialer: dialer, Source: src, Slots: 2, Pool: pool, BudgetDefault: def, DeployRunner: noDeployUnits(), HubInfo: noHub})
+	h.d = New(conf, st, exec, Options{StateDir: stateDir, Dialer: dialer, Source: src, Slots: 2, Pool: pool, BudgetDefault: def, DeployRunner: noDeployUnits(), HubInfo: noHub, Changes: noChanges})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	h.ctx = ctx

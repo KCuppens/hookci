@@ -77,26 +77,27 @@ export async function onCheckConcluded(env: Env, c: CheckConclusion): Promise<nu
 		repo.repo_id,
 	);
 	if (bindings.length === 0) return 0;
-	// Deploy branches are read on the default branch, like the agent's check, so
-	// a pushed commit cannot pick its own. An env that config names no branch
-	// for (gone, or the file broken) still goes out on a default-branch push so
-	// the agent reports why. If the config cannot be fetched (GitHub down, rate
-	// limited or slower than PROVIDER_TIMEOUT_MS) every env goes out and the
-	// agent, which reads it again, decides and reports. The full ref keeps a
-	// tag named like the default branch from standing in for it.
-	let deployBranches: Record<string, string> | null;
+	// Deploy branches and on.after are read on the default branch, like the
+	// agent's check, so a pushed commit cannot pick its own. An env that
+	// config names no branch for (gone, or the file broken) still goes out
+	// on a default-branch push so the agent reports why. If the config
+	// cannot be fetched (GitHub down, rate limited or slower than
+	// PROVIDER_TIMEOUT_MS) every env goes out and the agent, which reads it
+	// again, decides and reports. The full ref keeps a tag named like the
+	// default branch from standing in for it.
+	let cfg: RepoTriggers | null;
 	try {
-		deployBranches = await readDeployBranches(env, c.installationId, repo.full_name, `refs/heads/${repo.default_branch}`);
+		cfg = await readDeployTriggers(env, c.installationId, repo.full_name, `refs/heads/${repo.default_branch}`);
 	} catch (err) {
 		reportError(err, { installation_id: c.installationId, repo: repo.full_name, sha: c.sha });
-		deployBranches = null;
+		cfg = null;
 	}
 	const branch = c.ref.replace(/^refs\/heads\//, "");
 	let sent = 0;
 	for (const binding of bindings) {
 		const envName = deployEnv(binding.target);
 		if (envName === null) continue;
-		if (deployBranches !== null && (deployBranches[envName] ?? repo.default_branch) !== branch) continue;
+		if (cfg !== null && (cfg.deployBranches[envName] ?? repo.default_branch) !== branch) continue;
 		const { duplicate } = await dispatchDeployTrigger(env, {
 			installationId: c.installationId,
 			repo: repo.full_name,
@@ -115,17 +116,20 @@ export async function onCheckConcluded(env: Env, c: CheckConclusion): Promise<nu
 
 /**
  * Sends the push-time deploy trigger for every deploy env configured
- * `on.after: none` whose on.push branch is the pushed branch, without
- * waiting for its checks run to conclude (checks still run through the
- * normal push trigger). triggers is the RepoTriggers already parsed from
- * the push's own .hookci.yml, so this makes no extra GitHub calls. Returns
- * how many were sent; duplicates, caught by dispatchDeployTrigger's
- * (repo, sha, env, attempt) key, are not counted.
+ * `on.after: none` on the default branch whose on.push branch is the
+ * pushed branch, without waiting for its checks run to conclude (checks
+ * still run through the normal push trigger). Like onCheckConcluded, the
+ * mapping is read from the default branch, never the pushed commit's own
+ * config, so a push cannot grant itself an immediate deploy. A config
+ * fetch failure sends nothing: unlike onCheckConcluded, this path skips
+ * the checks run entirely, so it must not guess at on.after when it
+ * cannot read the config that names it. Returns how many were sent;
+ * duplicates, caught by dispatchDeployTrigger's (repo, sha, env, attempt)
+ * key, are not counted.
  */
 export async function dispatchImmediateDeploys(
 	env: Env,
 	trig: Pick<HubTrigger, "installationId" | "repo" | "sha" | "ref">,
-	triggers: RepoTriggers,
 ): Promise<number> {
 	const t = tenantDb(env.DB, trig.installationId);
 	const repo = await getRepoByFullName(t, trig.repo);
@@ -134,13 +138,21 @@ export async function dispatchImmediateDeploys(
 		"SELECT * FROM repo_bindings WHERE installation_id = ?1 AND repo_id = ?2 AND target LIKE 'deploy:%' ORDER BY target",
 		repo.repo_id,
 	);
+	if (bindings.length === 0) return 0;
+	let cfg: RepoTriggers;
+	try {
+		cfg = await readDeployTriggers(env, trig.installationId, repo.full_name, `refs/heads/${repo.default_branch}`);
+	} catch (err) {
+		reportError(err, { installation_id: trig.installationId, repo: repo.full_name, sha: trig.sha });
+		return 0;
+	}
 	const branch = trig.ref.replace(/^refs\/heads\//, "");
 	let sent = 0;
 	for (const binding of bindings) {
 		const envName = deployEnv(binding.target);
 		if (envName === null) continue;
-		if (triggers.deployAfter[envName] !== "none") continue;
-		if (triggers.deployBranches[envName] !== branch) continue;
+		if (cfg.deployAfter[envName] !== "none") continue;
+		if (cfg.deployBranches[envName] !== branch) continue;
 		const { duplicate } = await dispatchDeployTrigger(env, {
 			installationId: trig.installationId,
 			repo: repo.full_name,
@@ -158,15 +170,16 @@ export async function dispatchImmediateDeploys(
 }
 
 /**
- * The deploy branches `.hookci.yml` names at ref. It runs while an agent's
- * final frame waits for its ack, so it gives up after PROVIDER_TIMEOUT_MS and
- * throws on a rate limit or a 5xx instead of waiting to retry.
+ * The deploy triggers (branches and on.after) `.hookci.yml` names at ref.
+ * It runs while an agent's final frame waits for its ack, so it gives up
+ * after PROVIDER_TIMEOUT_MS and throws on a rate limit or a 5xx instead of
+ * waiting to retry.
  */
-async function readDeployBranches(env: Env, installationId: number, repo: string, ref: string): Promise<Record<string, string> | null> {
+async function readDeployTriggers(env: Env, installationId: number, repo: string, ref: string): Promise<RepoTriggers> {
 	const signal = AbortSignal.timeout(PROVIDER_TIMEOUT_MS);
 	const timedOut = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
 	const text = await Promise.race([fetchRepoConfig(env, installationId, repo, ref, { signal, maxAttempts: 1 }), timedOut]);
-	return readRepoTriggers(text).deployBranches;
+	return readRepoTriggers(text);
 }
 
 /**

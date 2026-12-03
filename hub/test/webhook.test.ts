@@ -257,7 +257,7 @@ describe("POST /github/webhook routing", () => {
     await upsertRepos(tenantDb(env.DB, INSTALLATION), [{ repo_id: REPO, full_name: "acme/widgets", default_branch: "main" }]);
     await bind(tenantDb(env.DB, INSTALLATION), REPO, "checks", AGENT);
     await bind(tenantDb(env.DB, INSTALLATION), REPO, "deploy:staging", AGENT);
-    github.files[`acme/widgets@${pushMain.after}:.hookci.yml`] = "deployments:\n  staging:\n    on:\n      push: main\n      after: none\n";
+    github.files["acme/widgets@refs/heads/main:.hookci.yml"] = "deployments:\n  staging:\n    on:\n      push: main\n      after: none\n";
     await deliver("push", pushMain);
     expect(agents.calls).toEqual([
       expect.objectContaining({ agentId: AGENT, body: expect.objectContaining({ event: "push", ref: "refs/heads/main", trust: "trusted" }) }),
@@ -300,7 +300,7 @@ describe("POST /github/webhook routing", () => {
     expect(notify).toHaveBeenCalledTimes(1);
     const [, trig, routed] = notify.mock.calls[0] ?? [];
     expect(trig).toMatchObject({ repoId: REPO, event: "pull_request" });
-    expect(routed).toMatchObject({ kind: "no_agent" });
+    expect(routed).toEqual({ kind: "no_agent", triggers: { pullRequest: true, pushBranches: null, deployBranches: {}, deployAfter: {} } });
     expect(sink.calls).toEqual([
       { op: "onRunUpdate", run: expect.objectContaining({ repoId: REPO, prNumber: 7, target: "checks", state: "pending", reason: "no_agent" }) },
     ]);

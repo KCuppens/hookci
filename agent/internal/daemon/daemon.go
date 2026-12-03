@@ -98,6 +98,10 @@ type Options struct {
 	// HubInfo reads the hub's /v1/info when the daemon starts; nil fetches
 	// it from the paired hub.
 	HubInfo func(ctx context.Context) (hubclient.HubInfo, error)
+	// Changes lists a run's changed files for job paths and
+	// HOOKCI_CHANGED_FILES; nil checks GitHub with hub-issued tokens, like
+	// Deploys.
+	Changes func(runID string) deploy.ChangeLister
 }
 
 // Daemon runs the hub's triggers one at a time per lane (a branch's
@@ -217,8 +221,11 @@ func New(conf *agentconf.AgentConfig, st *store.Store, exec ExecutorFunc, o Opti
 		}
 	}
 	d.deployRefs = githubRefs("", github, d.tokens.Request)
-	d.changes = func(runID string) deploy.ChangeLister {
-		return githubRefs("", github, d.tokens.Request)(store.DeployRun{RunID: runID})
+	d.changes = o.Changes
+	if d.changes == nil {
+		d.changes = func(runID string) deploy.ChangeLister {
+			return githubRefs("", github, d.tokens.Request)(store.DeployRun{RunID: runID})
+		}
 	}
 	d.deployConfig = githubConfig(d.deployRefs)
 	d.deploySched = d.newDeployScheduler(credential, conf.AgentConfig, hubDeployEvents{client: d.client, log: o.Logger})
@@ -603,11 +610,9 @@ func (d *Daemon) process(ctx context.Context, w *work) {
 		return
 	}
 	policy := optionsForTrust(t.Trust)
-	var files []string
-	var filesOK bool
-	if usesPaths(p.checks) {
-		files, filesOK = d.runChangedFiles(w)
-	}
+	// Fetched regardless of whether checks uses paths: a job can read
+	// HOOKCI_CHANGED_FILES even when nothing in its config filters by path.
+	files, filesOK := d.runChangedFiles(w)
 	checks, skip := d.applyPaths(w, p.checks, files, filesOK)
 	var changedFiles []string
 	if filesOK {

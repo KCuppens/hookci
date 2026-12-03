@@ -35,7 +35,7 @@ async function onTriggerEvent(env: Env, event: "pull_request" | "push", payload:
 	const outcome = await routeTrigger(env, trig, ctx);
 	if (event === "push" && "triggers" in outcome) {
 		ctx.waitUntil(
-			dispatchImmediateDeploys(env, trig, outcome.triggers).catch((err: unknown) =>
+			dispatchImmediateDeploys(env, trig).catch((err: unknown) =>
 				reportError(err, { installation_id: trig.installationId, repo: trig.repo, sha: trig.sha, op: "deploy_immediate" }),
 			),
 		);

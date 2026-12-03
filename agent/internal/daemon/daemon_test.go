@@ -19,6 +19,7 @@ import (
 
 	"github.com/KCuppens/hookci/agent/internal/agentconf"
 	"github.com/KCuppens/hookci/agent/internal/config"
+	"github.com/KCuppens/hookci/agent/internal/deploy"
 	"github.com/KCuppens/hookci/agent/internal/executor"
 	"github.com/KCuppens/hookci/agent/internal/hubclient"
 	"github.com/KCuppens/hookci/agent/internal/logpipe"
@@ -197,7 +198,7 @@ func newHarnessMode(t *testing.T, src *fakeSource, runner *fakeRunner, hubURL st
 	noHub := func(context.Context) (hubclient.HubInfo, error) {
 		return hubclient.HubInfo{}, errors.New("hub unreachable")
 	}
-	h.d = New(conf, st, exec, Options{StateDir: stateDir, Dialer: dialer, Source: src, Slots: 2, Deploys: deploys, DeployRunner: noDeployUnits(), HubInfo: noHub})
+	h.d = New(conf, st, exec, Options{StateDir: stateDir, Dialer: dialer, Source: src, Slots: 2, Deploys: deploys, DeployRunner: noDeployUnits(), HubInfo: noHub, Changes: noChanges})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	h.ctx = ctx
@@ -885,5 +886,88 @@ func TestDaemonCacheFallback(t *testing.T) {
 				t.Fatalf("cache fallbacks = %q, want [%q]", h.fallbacks, tc.want)
 			}
 		})
+	}
+}
+
+// fakeChangeLister answers every ChangedFiles call with Files, or with
+// Truncated set, a truncated answer, for testing HOOKCI_CHANGED_FILES
+// without a real GitHub round trip.
+type fakeChangeLister struct {
+	Files     []string
+	Truncated bool
+}
+
+func (f fakeChangeLister) ChangedFiles(context.Context, string, string, string) ([]string, bool, error) {
+	return f.Files, f.Truncated, nil
+}
+
+// noChanges is the harnesses' default Options.Changes: a pull request's
+// BaseSha would otherwise send every test a real GitHub round trip for its
+// changed files. Harnesses answer "cannot be told", same as a daemon with no
+// Options.Changes at all once had for every trigger, before paths: ceased to
+// gate the call.
+func noChanges(string) deploy.ChangeLister { return fakeChangeLister{Truncated: true} }
+
+// The daemon fetches a run's changed files, for HOOKCI_CHANGED_FILES, even
+// when checks has no paths: restriction to apply them to: the executor
+// still needs the list. A push with no earlier successful run of its branch
+// cannot be told (no base to diff from), but the next push to the same
+// branch can.
+func TestDaemonChangedFilesWithoutPaths(t *testing.T) {
+	stateDir := t.TempDir()
+	st, err := store.Open(filepath.Join(stateDir, "agent.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	src := &fakeSource{Head: map[string]string{ConfigFile: unitOnly}, started: make(chan struct{})}
+	runner := &fakeRunner{stateDir: stateDir, running: make(chan string, 16)}
+	h := &harness{t: t, st: st, src: src, runner: runner}
+	var seen [][]string
+	exec := func(_ source.Checkout, checks *config.ResolvedChecks, policy executor.RunPolicy, cacheFallback []string, changedFiles []string) (scheduler.JobRunner, error) {
+		h.mu.Lock()
+		seen = append(seen, changedFiles)
+		h.mu.Unlock()
+		return runner, nil
+	}
+	conf := &agentconf.AgentConfig{HubURL: "https://hub.invalid", AgentID: "agt_1", Credential: "hci_agent_x"}
+	dialer := &idleDialer{dialed: make(chan struct{})}
+	noHub := func(context.Context) (hubclient.HubInfo, error) {
+		return hubclient.HubInfo{}, errors.New("hub unreachable")
+	}
+	h.d = New(conf, st, exec, Options{
+		StateDir: stateDir, Dialer: dialer, Source: src, Slots: 2, DeployRunner: noDeployUnits(), HubInfo: noHub,
+		Changes: func(string) deploy.ChangeLister { return fakeChangeLister{Files: []string{"main.go"}} },
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	h.ctx = ctx
+	done := make(chan error, 1)
+	go func() { done <- h.d.Run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != context.Canceled {
+			t.Errorf("Run = %v, want context.Canceled", err)
+		}
+	})
+	<-dialer.dialed
+
+	h.send(h.trigger("trg_1", false))
+	h.waitTrigger("trg_1", store.TriggerDone)
+
+	second := h.trigger("trg_2", false)
+	second.Sha = strings.Repeat("b", 40)
+	h.send(second)
+	h.waitTrigger("trg_2", store.TriggerDone)
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(seen) != 2 {
+		t.Fatalf("exec calls = %d, want 2", len(seen))
+	}
+	if seen[0] != nil {
+		t.Fatalf("first push changed files = %v, want nil: no earlier successful run to diff from", seen[0])
+	}
+	if !slices.Equal(seen[1], []string{"main.go"}) {
+		t.Fatalf("second push changed files = %v, want [main.go]; unitOnly has no paths: restriction", seen[1])
 	}
 }
