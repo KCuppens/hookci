@@ -68,28 +68,29 @@ func (d *Daemon) changedFiles(ctx context.Context, t protocol.Trigger, runID str
 	return files, true, nil
 }
 
-// jobSkipper returns the scheduler's Skip hook for w, or nil when every job
-// runs: no job sets paths, or the changed files are unknown (a failure is
-// logged, never fatal).
-func (d *Daemon) jobSkipper(w *work, checks *config.ResolvedChecks) func(store.Run, string) (string, bool) {
-	_, skip := d.applyPaths(w, checks)
-	return skip
-}
-
-// applyPaths lists the run's changed files once and returns checks without
-// the setup steps whose paths match none of them, and the scheduler's Skip
-// hook for jobs. checks is not modified. When no path is set or the files
-// are unknown it returns checks and a nil hook: everything runs.
-func (d *Daemon) applyPaths(w *work, checks *config.ResolvedChecks) (*config.ResolvedChecks, func(store.Run, string) (string, bool)) {
-	if !usesPaths(checks) || d.changes == nil {
-		return checks, nil
+// runChangedFiles lists the run's changed files once, for paths: filtering
+// and the job env var HOOKCI_CHANGED_FILES. ok is false when they cannot be
+// told: the daemon has no changes.RefChecker, or they are unknown (no
+// earlier success, a truncated GitHub answer); a failure asking is logged,
+// never fatal.
+func (d *Daemon) runChangedFiles(w *work) (files []string, ok bool) {
+	if d.changes == nil {
+		return nil, false
 	}
 	files, ok, err := d.changedFiles(w.ctx, w.trig, w.runID)
 	if err != nil {
 		d.log.Warn("list changed files failed; running every job and setup step", "run", w.runID, "err", err)
-		return checks, nil
+		return nil, false
 	}
-	if !ok {
+	return files, ok
+}
+
+// applyPaths returns checks without the setup steps whose paths match none
+// of files, and the scheduler's Skip hook for jobs. checks is not modified.
+// When no path is set or ok is false it returns checks and a nil hook:
+// everything runs.
+func (d *Daemon) applyPaths(w *work, checks *config.ResolvedChecks, files []string, ok bool) (*config.ResolvedChecks, func(store.Run, string) (string, bool)) {
+	if !ok || !usesPaths(checks) {
 		return checks, nil
 	}
 	return skipSetupSteps(checks, files, d.log, w.runID), skipByPaths(checks, files)

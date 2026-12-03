@@ -9,16 +9,16 @@ import { HubError } from "../errors";
 import { gateForkRun } from "../forks/gate";
 import { isForkPr } from "../forks/policy";
 import type { HubTrigger } from "../github/normalize";
-import { fetchRepoConfig, readRepoTriggers, triggerConfigRef, triggerWanted } from "../policy/repo-config";
+import { fetchRepoConfig, readRepoTriggers, triggerConfigRef, triggerWanted, type RepoTriggers } from "../policy/repo-config";
 import type { WaitUntil } from "../sinks";
 import { notifyOutcome } from "./outcome";
 
 export type RouteOutcome =
-	| { kind: "dispatched"; agentId: string }
-	| { kind: "gated"; agentId: string; reason: "fork_gated" | "fork_never" }
+	| { kind: "dispatched"; agentId: string; triggers: RepoTriggers }
+	| { kind: "gated"; agentId: string; reason: "fork_gated" | "fork_never"; triggers: RepoTriggers }
 	| { kind: "not_wanted" }
 	| { kind: "no_config" }
-	| { kind: "no_agent" }
+	| { kind: "no_agent"; triggers: RepoTriggers }
 	| { kind: "suspended" }
 	| { kind: "deleted" }
 	| { kind: "unknown_installation" };
@@ -56,16 +56,17 @@ export async function routeTrigger(env: Env, trig: HubTrigger, ctx: WaitUntil): 
 	// workflow's `on:`, the file then picks the events.
 	const config = await fetchRepoConfig(env, trig.installationId, trig.repo, triggerConfigRef(trig));
 	if (config === null) return { kind: "no_config" };
-	if (!triggerWanted(readRepoTriggers(config), trig)) return { kind: "not_wanted" };
+	const triggers = readRepoTriggers(config);
+	if (!triggerWanted(triggers, trig)) return { kind: "not_wanted" };
 	const binding = await getBinding(tenantDb(env.DB, trig.installationId), trig.repoId, trig.target);
 	if (!binding) {
-		const outcome = { kind: "no_agent" } as const;
+		const outcome = { kind: "no_agent", triggers } as const;
 		await notifyOutcome(env, trig, outcome, ctx);
 		return outcome;
 	}
 
 	const gate = await gateForkRun(env, trig, binding.agent_id, config);
-	if (gate.gated) return { kind: "gated", agentId: binding.agent_id, reason: gate.reason };
+	if (gate.gated) return { kind: "gated", agentId: binding.agent_id, reason: gate.reason, triggers };
 	const body: TriggerRequest = { ...trig, trust: isForkPr(trig.pr) ? "untrusted" : "trusted" };
 	const stub = env.AGENT_DO.get(env.AGENT_DO.idFromName(binding.agent_id));
 	const res = await stub.fetch("https://do/trigger", {
@@ -74,5 +75,5 @@ export async function routeTrigger(env: Env, trig: HubTrigger, ctx: WaitUntil): 
 		body: JSON.stringify(body),
 	});
 	if (!res.ok) throw new HubError("agent_do_failed", 502, `AgentDO /trigger answered ${res.status}`);
-	return { kind: "dispatched", agentId: binding.agent_id };
+	return { kind: "dispatched", agentId: binding.agent_id, triggers };
 }

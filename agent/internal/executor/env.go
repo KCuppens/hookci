@@ -18,6 +18,10 @@ type EnvInput struct {
 	ServiceEnv  []string // Postgres.Env(); nil without services
 	InheritPATH bool     // isolation "none": keep the agent's PATH so local toolchains resolve
 	CPUs        float64  // cores granted at start; HOOKCI_CPUS is set when positive
+	// ChangedFiles is the path to the run's changed-files list, one per
+	// line; "" when unknown this run. HOOKCI_CHANGED_FILES is set to it
+	// when non-empty.
+	ChangedFiles string
 }
 
 // BuildJobEnv returns the whole environment of a job, sorted. Backends add
@@ -45,6 +49,9 @@ func BuildJobEnv(in EnvInput) []string {
 	}
 	if in.Run.PR != nil {
 		env = append(env, "HOOKCI_BASE_SHA="+in.Run.BaseSHA)
+	}
+	if in.ChangedFiles != "" {
+		env = append(env, "HOOKCI_CHANGED_FILES="+in.ChangedFiles)
 	}
 	if in.CPUs > 0 {
 		env = append(env, "HOOKCI_CPUS="+strconv.Itoa(int(math.Ceil(in.CPUs-1e-9))))

@@ -555,7 +555,9 @@ func (j *DeploymentMigrate) UnmarshalJSON(value []byte) error {
 
 // Event that starts the deployment.
 type DeploymentOn struct {
-	// What must pass before the deployment starts.
+	// What the deployment's push run waits for before it starts. checks (default):
+	// wait for the checks run of the same push to conclude. none: start immediately
+	// on push; checks still run.
 	After DeploymentOnAfter `json:"after,omitempty,omitzero" yaml:"after,omitempty"`
 
 	// Branch whose pushes deploy.
@@ -565,9 +567,11 @@ type DeploymentOn struct {
 type DeploymentOnAfter string
 
 const DeploymentOnAfterChecks DeploymentOnAfter = "checks"
+const DeploymentOnAfterNone DeploymentOnAfter = "none"
 
 var enumValues_DeploymentOnAfter = []interface{}{
 	"checks",
+	"none",
 }
 
 // UnmarshalJSON implements json.Unmarshaler.

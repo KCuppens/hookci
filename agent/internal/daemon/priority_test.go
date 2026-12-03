@@ -33,7 +33,7 @@ func newHarnessPool(t *testing.T, src *fakeSource, runner *fakeRunner, pool *cap
 	src.started = make(chan struct{})
 	runner.running = make(chan string, 16)
 	h := &harness{t: t, st: st, src: src, runner: runner}
-	exec := func(_ source.Checkout, checks *config.ResolvedChecks, policy executor.RunPolicy, cacheFallback []string) (scheduler.JobRunner, error) {
+	exec := func(_ source.Checkout, checks *config.ResolvedChecks, policy executor.RunPolicy, cacheFallback []string, _ []string) (scheduler.JobRunner, error) {
 		var names []string
 		for _, j := range checks.Jobs {
 			names = append(names, j.Name)

@@ -65,6 +65,20 @@ func TestValidateDeployments_ValidPlanExample(t *testing.T) {
 	}
 }
 
+func TestValidateDeployments_AfterNone(t *testing.T) {
+	if errs := ValidateDeployments(decodeDeployFixture(t, "valid_after_none.yml")); len(errs) > 0 {
+		t.Fatalf("unexpected errors:\n%s", errorStrings(errs))
+	}
+	cfg, diags := parseString(t, readFixture(t, "deploy/valid_after_none.yml"), ParseOptions{})
+	if diags.HasErrors() || len(diags) > 0 {
+		t.Fatalf("unexpected diagnostics:\n%s", diags.Format("valid_after_none.yml"))
+	}
+	d := cfg.Deployments["production"]
+	if d.On.After != DeploymentOnAfterNone || d.On.Push != "main" {
+		t.Errorf("on = %+v, want after none on push main", d.On)
+	}
+}
+
 func TestValidateDeployments_MissingPort(t *testing.T) {
 	errs := ValidateDeployments(decodeDeployFixture(t, "missing_port.yml"))
 	if len(errs) != 1 {

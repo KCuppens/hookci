@@ -247,9 +247,9 @@ export interface Deployment {
      */
     push: string;
     /**
-     * What must pass before the deployment starts.
+     * What the deployment's push run waits for before it starts. checks (default): wait for the checks run of the same push to conclude. none: start immediately on push; checks still run.
      */
-    after?: "checks";
+    after?: "checks" | "none";
   };
   /**
    * How the new version replaces the old one. compose-bluegreen starts the other color and switches the route, compose-inplace recreates the service, script runs the run command.

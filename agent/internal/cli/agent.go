@@ -97,7 +97,7 @@ func cmdAgent(ctx context.Context, d Deps, args []string, stdout, stderr io.Writ
 	defer h.close()
 	hooks := executorHooks(d, stateDir, errw)
 	jobCache, _ := hooks.Cache.(*cache.Cache) // for GC eviction; nil when d.Hooks brings another Cache
-	exec := func(co source.Checkout, checks *config.ResolvedChecks, policy executor.RunPolicy, cacheFallback []string) (scheduler.JobRunner, error) {
+	exec := func(co source.Checkout, checks *config.ResolvedChecks, policy executor.RunPolicy, cacheFallback []string, changedFiles []string) (scheduler.JobRunner, error) {
 		return executor.New(executor.Options{
 			StateDir:  stateDir,
 			Store:     h.db,
@@ -108,6 +108,7 @@ func cmdAgent(ctx context.Context, d Deps, args []string, stdout, stderr io.Writ
 				return checks, nil
 			},
 			CacheFallback: cacheFallback,
+			ChangedFiles:  changedFiles,
 			Policy:        policy,
 			Hooks:         hooks,
 			Clock:         d.Clock,

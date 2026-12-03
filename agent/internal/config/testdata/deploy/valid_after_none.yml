@@ -1,0 +1,10 @@
+version: 1
+checks:
+  jobs:
+    test:
+      run: pnpm turbo run test
+deployments:
+  production:
+    on: { push: main, after: none }
+    strategy: script
+    run: ./deploy.sh

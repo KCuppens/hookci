@@ -5,7 +5,8 @@ import { bind } from "../src/db/bindings";
 import { upsertInstallation } from "../src/db/installations";
 import { upsertRepos } from "../src/db/repos";
 import { tenantDb } from "../src/db/tenant";
-import { type CheckConclusion, chainDeploys, latestDeployTrigger, onCheckConcluded } from "../src/deploy/chain";
+import { type CheckConclusion, chainDeploys, dispatchImmediateDeploys, latestDeployTrigger, onCheckConcluded } from "../src/deploy/chain";
+import { readRepoTriggers } from "../src/policy/repo-config";
 import type { Env } from "../src/env";
 import type { RunView } from "../src/sinks/types";
 import type { TriggerRequest } from "../src/webhook/route";
@@ -90,6 +91,51 @@ describe("deploy chain", () => {
       expect(frames[0]).toMatchObject({ v: 1, type: "trigger", trigger_id: row?.trigger_id, repo: "acme/widgets", sha: SHA, ref: "refs/heads/main", event: "push", env: envName, attempt: 1, trust: "trusted" });
     }
     expect(await latestDeployTrigger(env, INSTALLATION, "acme/widgets", SHA, "staging")).toMatchObject({ env: "staging", attempt: 1 });
+  });
+
+  describe("dispatchImmediateDeploys", () => {
+    const push = { installationId: INSTALLATION, repo: "acme/widgets", sha: SHA, ref: "refs/heads/main" };
+
+    it("sends an env configured on.after: none on push, without a checks_run_id", async () => {
+      const agent = await seedAgent(INSTALLATION);
+      await bind(tenantDb(env.DB, INSTALLATION), REPO, "deploy:staging", agent.agentId);
+      const triggers = readRepoTriggers("deployments:\n  staging:\n    on:\n      push: main\n      after: none\n");
+
+      expect(await dispatchImmediateDeploys(env, push, triggers)).toBe(1);
+
+      const rows = await deployRows();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ env: "staging", event: "push", attempt: 1, checks_run_id: null, status: "sent" });
+      expect(await outbox(agent)).toHaveLength(1);
+    });
+
+    it("skips an env left at the default on.after: checks", async () => {
+      const agent = await seedAgent(INSTALLATION);
+      await bind(tenantDb(env.DB, INSTALLATION), REPO, "deploy:staging", agent.agentId);
+      const triggers = readRepoTriggers("deployments:\n  staging:\n    on:\n      push: main\n");
+
+      expect(await dispatchImmediateDeploys(env, push, triggers)).toBe(0);
+      expect(await deployRows()).toEqual([]);
+    });
+
+    it("skips an env whose on.push branch does not match the pushed branch", async () => {
+      const agent = await seedAgent(INSTALLATION);
+      await bind(tenantDb(env.DB, INSTALLATION), REPO, "deploy:staging", agent.agentId);
+      const triggers = readRepoTriggers("deployments:\n  staging:\n    on:\n      push: develop\n      after: none\n");
+
+      expect(await dispatchImmediateDeploys(env, push, triggers)).toBe(0);
+      expect(await deployRows()).toEqual([]);
+    });
+
+    it("does not double-dispatch once the checks run later concludes", async () => {
+      const agent = await seedAgent(INSTALLATION);
+      await bind(tenantDb(env.DB, INSTALLATION), REPO, "deploy:staging", agent.agentId);
+      const triggers = readRepoTriggers("deployments:\n  staging:\n    on:\n      push: main\n      after: none\n");
+
+      expect(await dispatchImmediateDeploys(env, push, triggers)).toBe(1);
+      expect(await onCheckConcluded(env, PUSH_SUCCESS)).toBe(0);
+      expect(await deployRows()).toHaveLength(1);
+    });
   });
 
   describe("branch filter", () => {

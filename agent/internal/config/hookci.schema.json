@@ -337,9 +337,9 @@
               "minLength": 1
             },
             "after": {
-              "description": "What must pass before the deployment starts.",
+              "description": "What the deployment's push run waits for before it starts. checks (default): wait for the checks run of the same push to conclude. none: start immediately on push; checks still run.",
               "type": "string",
-              "enum": ["checks"],
+              "enum": ["checks", "none"],
               "default": "checks"
             }
           }

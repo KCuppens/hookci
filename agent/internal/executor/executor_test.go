@@ -130,6 +130,63 @@ func TestRunJobSuccess(t *testing.T) {
 	}
 }
 
+// A run with ChangedFiles set writes them, one per line, to a file in
+// dir.Tmp() and points HOOKCI_CHANGED_FILES at it. A run with no
+// ChangedFiles (the daemon could not fetch them) writes no file and sets
+// no HOOKCI_CHANGED_FILES.
+func TestRunSetupWritesChangedFiles(t *testing.T) {
+	cfg := &config.ResolvedChecks{
+		Limits: config.ResolvedLimits{CPUs: 2, MemoryBytes: 1 << 30, Tasks: 256, Timeout: time.Minute},
+		Jobs:   []config.ResolvedJob{{Name: "build", Run: "make build"}},
+	}
+	h := newHarness(t, "none", cfg, func(o *Options) { o.ChangedFiles = []string{"a.go", "b.go"} })
+	run := localRun()
+	h.create(t, run, cfg)
+	h.iso.jobs["build"] = func(_ context.Context, s isolation.Spec) (isolation.Result, error) { return isolation.Result{}, nil }
+
+	setUp(t, h, run)
+	if _, err := h.ex.RunJob(context.Background(), run, job("build")); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := h.runDir(run.ID)
+	path := filepath.Join(dir.Tmp(), "changed-files")
+	if got := readFile(t, path); got != "a.go\nb.go\n" {
+		t.Errorf("changed-files = %q, want %q", got, "a.go\nb.go\n")
+	}
+	s := h.iso.spec(t, "build")
+	if !hasEnv(s.Env, "HOOKCI_CHANGED_FILES="+path) {
+		t.Errorf("env lacks HOOKCI_CHANGED_FILES=%s: %q", path, s.Env)
+	}
+	finish(t, h, run, store.RunSuccess)
+}
+
+func TestRunSetupNoChangedFilesWritesNoFile(t *testing.T) {
+	cfg := &config.ResolvedChecks{
+		Limits: config.ResolvedLimits{CPUs: 2, MemoryBytes: 1 << 30, Tasks: 256, Timeout: time.Minute},
+		Jobs:   []config.ResolvedJob{{Name: "build", Run: "make build"}},
+	}
+	h := newHarness(t, "none", cfg, nil)
+	run := localRun()
+	h.create(t, run, cfg)
+	h.iso.jobs["build"] = func(_ context.Context, s isolation.Spec) (isolation.Result, error) { return isolation.Result{}, nil }
+
+	setUp(t, h, run)
+	if _, err := h.ex.RunJob(context.Background(), run, job("build")); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := h.runDir(run.ID)
+	if _, err := os.Stat(filepath.Join(dir.Tmp(), "changed-files")); !os.IsNotExist(err) {
+		t.Errorf("changed-files file = %v, want it absent", err)
+	}
+	s := h.iso.spec(t, "build")
+	if _, ok := envValue(s.Env, "HOOKCI_CHANGED_FILES"); ok {
+		t.Errorf("env has HOOKCI_CHANGED_FILES: %q", s.Env)
+	}
+	finish(t, h, run, store.RunSuccess)
+}
+
 func TestRunJobStepsTotal(t *testing.T) {
 	script := "echo '::hookci step deps'\nnpm ci\necho '::hookci step compile'\nmake\n" +
 		"echo '::hookci step test'\necho '::hookci step lint'\necho '::hookci step pack'\n"

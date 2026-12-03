@@ -58,7 +58,10 @@ const flushInterval = 100 * time.Millisecond
 // already resolved, held to policy. cacheFallback is the branches, in
 // order, whose caches the run restores after its own (for a pull request,
 // instead of it): the pull request's base, then the repo's default branch.
-type ExecutorFunc func(co source.Checkout, checks *config.ResolvedChecks, policy executor.RunPolicy, cacheFallback []string) (scheduler.JobRunner, error)
+// changedFiles is the run's changed files, nil when they are unknown this
+// run (paths: filtering falls back to running everything, and the job env
+// var HOOKCI_CHANGED_FILES is unset).
+type ExecutorFunc func(co source.Checkout, checks *config.ResolvedChecks, policy executor.RunPolicy, cacheFallback []string, changedFiles []string) (scheduler.JobRunner, error)
 
 // Options configures a Daemon.
 type Options struct {
@@ -600,8 +603,20 @@ func (d *Daemon) process(ctx context.Context, w *work) {
 		return
 	}
 	policy := optionsForTrust(t.Trust)
-	checks, skip := d.applyPaths(w, p.checks)
-	inner, err := d.exec(co, checks, policy, cacheFallback(t))
+	var files []string
+	var filesOK bool
+	if usesPaths(p.checks) {
+		files, filesOK = d.runChangedFiles(w)
+	}
+	checks, skip := d.applyPaths(w, p.checks, files, filesOK)
+	var changedFiles []string
+	if filesOK {
+		changedFiles = files
+		if changedFiles == nil {
+			changedFiles = []string{}
+		}
+	}
+	inner, err := d.exec(co, checks, policy, cacheFallback(t), changedFiles)
 	if err != nil {
 		discard()
 		d.reject(bg, w, ReasonAgentError, err)
