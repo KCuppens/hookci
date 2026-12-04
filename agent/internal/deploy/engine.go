@@ -3,9 +3,13 @@ package deploy
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"log/slog"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -13,6 +17,8 @@ import (
 
 	"github.com/KCuppens/hookci/agent/internal/clock"
 	"github.com/KCuppens/hookci/agent/internal/config"
+	"github.com/KCuppens/hookci/agent/internal/logpipe"
+	"github.com/KCuppens/hookci/agent/internal/logupload"
 	"github.com/KCuppens/hookci/agent/internal/protocol"
 	"github.com/KCuppens/hookci/agent/internal/redact"
 	"github.com/KCuppens/hookci/agent/internal/store"
@@ -53,6 +59,35 @@ type Engine struct {
 	// error fails the run with the error text as the run error, with no step
 	// recorded and no rollback.
 	Preflight []PreflightFunc
+	// LogPath returns where a run's full log is kept on disk, appended to
+	// across retries like a check job's <runDir>/logs/<job>.log, capped at
+	// logpipe.MaxLogBytes; nil keeps only the in-memory tail runLog already
+	// keeps, and no log is written to disk or uploaded.
+	LogPath func(run store.DeployRun) string
+	// Logs uploads a run's full log file under its hub run id once it ends,
+	// best effort: a missing LogPath, an open failure or an upload failure
+	// is logged and never fails the run. nil skips the upload even with
+	// LogPath set.
+	Logs LogUploader
+	// Logger logs log file and upload failures; nil means slog.Default().
+	Logger *slog.Logger
+}
+
+// LogUploader uploads a run's full log once it ends; *logupload.Uploader
+// satisfies it.
+type LogUploader interface {
+	Upload(ctx context.Context, runID, job string, r io.Reader) (logupload.Result, error)
+}
+
+// uploadTimeout bounds how long uploading a finished run's log may take,
+// matching the daemon's check-job upload.
+const uploadTimeout = 30 * time.Second
+
+func (e *Engine) logger() *slog.Logger {
+	if e.Logger == nil {
+		return slog.Default()
+	}
+	return e.Logger
 }
 
 // Start runs runID from step 0. The run must be Queued or Interrupted. It
@@ -187,7 +222,21 @@ type execution struct {
 }
 
 func (e *Engine) newExecution(run store.DeployRun) *execution {
-	return &execution{e: e, run: run, state: run.State, started: e.Clock.Now(), log: newRunLog()}
+	return &execution{e: e, run: run, state: run.State, started: e.Clock.Now(), log: newRunLog(e.openLogFile(run))}
+}
+
+// openLogFile opens run's full log file for appending, best effort: an
+// error is logged and the run goes on logging to the in-memory tail only.
+func (e *Engine) openLogFile(run store.DeployRun) *cappedLogFile {
+	if e.LogPath == nil {
+		return nil
+	}
+	f, err := openCappedLogFile(e.LogPath(run), logpipe.MaxLogBytes)
+	if err != nil {
+		e.logger().Error("deploy: open run log failed", "run", run.RunID, "err", err)
+		return nil
+	}
+	return f
 }
 
 // begin moves a retried run to state, on step when step >= 0, then clears
@@ -396,6 +445,7 @@ func (x *execution) fail(ctx context.Context, msg string, step int) error {
 	ev.Reason = &msg
 	ev.DurationMs = x.durationMs()
 	ev.Tail = x.log.finish()
+	x.uploadLog(ctx)
 	sendStateChange(x.e.Events, ev)
 	return nil
 }
@@ -416,10 +466,38 @@ func (x *execution) succeed(ctx context.Context, outputs map[string]string) erro
 	}
 	x.state = store.DeploySuccess
 	x.log.finish()
+	x.uploadLog(ctx)
 	ev := x.event(-1)
 	ev.DurationMs = x.durationMs()
 	sendStateChange(e.Events, ev)
 	return nil
+}
+
+// uploadLog sends run's full log file to the hub as job JobName once the
+// run ends, best effort: a missing LogPath or Logs, a missing file, or an
+// upload failure is logged and never changes the run's outcome.
+func (x *execution) uploadLog(ctx context.Context) {
+	e := x.e
+	if e.LogPath == nil || e.Logs == nil {
+		return
+	}
+	f, err := os.Open(e.LogPath(x.run))
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		e.logger().Error("deploy: open run log for upload failed", "run", x.run.RunID, "err", err)
+		return
+	}
+	defer f.Close()
+	uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), uploadTimeout)
+	defer cancel()
+	res, err := e.Logs.Upload(uctx, x.run.RunID, JobName, f)
+	if err != nil {
+		e.logger().Error("deploy: upload run log failed", "run", x.run.RunID, "err", err)
+		return
+	}
+	e.logger().Debug("deploy: uploaded run log", "run", x.run.RunID, "bytes", res.Bytes, "truncated", res.Truncated)
 }
 
 // transition stores state when it changed and emits an event for it, on
@@ -501,15 +579,27 @@ type maskingExecutor interface {
 type runLog struct {
 	mu   sync.Mutex
 	red  *redact.Redactor
-	w    io.WriteCloser // writer into tail, masking with red
+	w    io.WriteCloser // writer into dest, masking with red
 	tail lineTail
+	file *cappedLogFile // nil: the log is kept only as the in-memory tail
 }
 
-func newRunLog() *runLog {
-	l := &runLog{}
+// newRunLog creates a run log that tees masked writes into its in-memory
+// tail and, when file is not nil, into the run's full log file.
+func newRunLog(file *cappedLogFile) *runLog {
+	l := &runLog{file: file}
 	l.red, _ = redact.New(nil, nil) // no literals, so no warnings
-	l.w = l.red.Writer(&l.tail)
+	l.w = l.red.Writer(l.dest())
 	return l
+}
+
+// dest is where masked writes go: the tail, and the run's log file when
+// there is one.
+func (l *runLog) dest() io.Writer {
+	if l.file == nil {
+		return &l.tail
+	}
+	return io.MultiWriter(&l.tail, l.file)
 }
 
 // maskWith masks later writes and reasons with r. Every write so far ended
@@ -519,7 +609,7 @@ func (l *runLog) maskWith(r *redact.Redactor) {
 	defer l.mu.Unlock()
 	_ = l.w.Close()
 	l.red = r
-	l.w = r.Writer(&l.tail)
+	l.w = r.Writer(l.dest())
 }
 
 // mask returns s with what the log masks replaced by redact.Mask.
@@ -535,11 +625,15 @@ func (l *runLog) Write(p []byte) (int, error) {
 	return l.w.Write(p)
 }
 
-// finish closes the log and returns its last lines. Later writes fail.
+// finish closes the log and its file, if any, and returns its last lines.
+// Later writes fail.
 func (l *runLog) finish() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	_ = l.w.Close() // flushes into tail, which never fails
+	_ = l.w.Close() // flushes into dest, which never fails
+	if l.file != nil {
+		_ = l.file.Close()
+	}
 	if len(l.tail.partial) > 0 {
 		l.tail.push(l.tail.partial)
 		l.tail.partial = nil

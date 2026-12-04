@@ -3,14 +3,17 @@ package deploy
 import (
 	"context"
 	"fmt"
+	"io"
 	"maps"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/KCuppens/hookci/agent/internal/clock"
 	"github.com/KCuppens/hookci/agent/internal/config"
+	"github.com/KCuppens/hookci/agent/internal/logupload"
 	"github.com/KCuppens/hookci/agent/internal/protocol"
 	"github.com/KCuppens/hookci/agent/internal/store"
 )
@@ -102,6 +105,39 @@ func (f *fakeStrategy) ranIndexes() []int {
 		out[i] = c.index
 	}
 	return out
+}
+
+// fakeUpload is one call fakeUploader recorded.
+type fakeUpload struct {
+	runID, job, body string
+}
+
+// fakeUploader is a LogUploader that records what it is asked to upload
+// instead of sending it anywhere.
+type fakeUploader struct {
+	mu    sync.Mutex
+	calls []fakeUpload
+	err   error // returned by every Upload call when set
+}
+
+func (f *fakeUploader) Upload(_ context.Context, runID, job string, r io.Reader) (logupload.Result, error) {
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return logupload.Result{}, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, fakeUpload{runID: runID, job: job, body: string(b)})
+	if f.err != nil {
+		return logupload.Result{}, f.err
+	}
+	return logupload.Result{Bytes: int64(len(b))}, nil
+}
+
+func (f *fakeUploader) uploads() []fakeUpload {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.calls)
 }
 
 // fakeEvents collects the frames the engine emits: the deploy job's events

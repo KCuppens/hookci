@@ -90,6 +90,9 @@ func (d *Daemon) newDeployScheduler(credential string, agentCfg config.AgentConf
 		},
 		Checkout:  d.checkoutDeploy,
 		Preflight: []deploy.PreflightFunc{deploy.DiskPreflight(runner, o.StateDir, deploy.MinFreeBytes(agentCfg), doctor.HostDiskFree)},
+		LogPath:   d.deployLogPath,
+		Logs:      d.logs,
+		Logger:    d.log,
 	}
 	return &deploy.Scheduler{Store: d.st, Engine: eng, Events: events, Clock: o.Clock.Now, Logger: o.Logger, LoadDeployment: load}
 }
@@ -110,6 +113,15 @@ func routeProxy(runner execx.Runner, route config.DeploymentRoute, routeDirs []s
 // deployWorkDir is the checkout of a deploy run, <StateDir>/deploy-work/<run_id>.
 func (d *Daemon) deployWorkDir(run store.DeployRun) string {
 	return filepath.Join(d.o.StateDir, "deploy-work", run.RunID)
+}
+
+// deployLogPath is a run's full log file, a sibling of its deployWorkDir
+// checkout (named like checkoutDeploy's <dir>.partial) so it is never part
+// of a build step's context. gc treats entries under deploy-work that are
+// not a run's checkout as orphans and ages them out by mtime, same as this
+// file once its run ends and the agent has uploaded it.
+func (d *Daemon) deployLogPath(run store.DeployRun) string {
+	return filepath.Join(d.o.StateDir, "deploy-work", run.RunID+".log")
 }
 
 // deployCred is the account deploy units run as.
