@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -494,6 +495,89 @@ func TestEngine_EnvFileValuesMaskedInLogAndReason(t *testing.T) {
 	tail := strings.Join(ev.Tail, "\n")
 	if strings.Contains(tail, secret) || !strings.Contains(tail, "postgres://app:"+redact.Mask+"@db") {
 		t.Errorf("tail %q, want the env_file value masked", tail)
+	}
+}
+
+// TestEngine_UploadsLogOnSuccess checks that a successful run's full,
+// masked log file is uploaded to the hub as job JobName once it ends.
+func TestEngine_UploadsLogOnSuccess(t *testing.T) {
+	const secret = "pg-pass-0f9e8d7c"
+	r := newRig(t, store.DeployQueued, fourSteps)
+	r.engine.NewExecutor = func(context.Context, store.DeployRun, config.Deployment) (Executor, error) {
+		return &UnitExecutor{Runner: &execx.Fake{}, RunID: "r1", Secrets: []string{secret}}, nil
+	}
+	r.strat.hook = func(_ context.Context, sc *StepContext, i int) error {
+		fmt.Fprintf(sc.Log, "connecting to postgres://app:%s@db\n", secret)
+		return nil
+	}
+	up := &fakeUploader{}
+	dir := t.TempDir()
+	r.engine.LogPath = func(run store.DeployRun) string { return filepath.Join(dir, run.RunID+".log") }
+	r.engine.Logs = up
+
+	if err := r.engine.Start(context.Background(), "r1"); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if run := r.run(t); run.State != store.DeploySuccess {
+		t.Fatalf("run state = %s, want Success", run.State)
+	}
+	calls := up.uploads()
+	if len(calls) != 1 {
+		t.Fatalf("%d uploads, want 1", len(calls))
+	}
+	if calls[0].runID != "r1" || calls[0].job != JobName {
+		t.Errorf("upload run=%q job=%q, want r1 %s", calls[0].runID, calls[0].job, JobName)
+	}
+	if strings.Contains(calls[0].body, secret) {
+		t.Errorf("uploaded log leaks the secret: %q", calls[0].body)
+	}
+	if !strings.Contains(calls[0].body, "postgres://app:"+redact.Mask+"@db") {
+		t.Errorf("uploaded log = %q, want the masked connection line", calls[0].body)
+	}
+	if !strings.Contains(calls[0].body, "step 1/4 build") {
+		t.Errorf("uploaded log = %q, want the step lines", calls[0].body)
+	}
+}
+
+// TestEngine_UploadsLogOnFailure checks that a failed run's full, masked
+// log file, including its rollback output, is uploaded to the hub.
+func TestEngine_UploadsLogOnFailure(t *testing.T) {
+	const secret = "pg-pass-0f9e8d7c"
+	r := newRig(t, store.DeployQueued, fourSteps)
+	r.engine.NewExecutor = func(context.Context, store.DeployRun, config.Deployment) (Executor, error) {
+		return &UnitExecutor{Runner: &execx.Fake{}, RunID: "r1", Secrets: []string{secret}}, nil
+	}
+	r.strat.failAt = map[int]error{2: fmt.Errorf("deployments.production.health: 500 after 3 tries, last body: password=%s", secret)}
+	r.strat.hook = func(_ context.Context, sc *StepContext, i int) error {
+		fmt.Fprintf(sc.Log, "connecting to postgres://app:%s@db\n", secret)
+		return nil
+	}
+	up := &fakeUploader{}
+	dir := t.TempDir()
+	r.engine.LogPath = func(run store.DeployRun) string { return filepath.Join(dir, run.RunID+".log") }
+	r.engine.Logs = up
+
+	if err := r.engine.Start(context.Background(), "r1"); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if run := r.run(t); run.State != store.DeployFailed {
+		t.Fatalf("run state = %s, want Failed", run.State)
+	}
+	calls := up.uploads()
+	if len(calls) != 1 {
+		t.Fatalf("%d uploads, want 1", len(calls))
+	}
+	if calls[0].runID != "r1" || calls[0].job != JobName {
+		t.Errorf("upload run=%q job=%q, want r1 %s", calls[0].runID, calls[0].job, JobName)
+	}
+	if strings.Contains(calls[0].body, secret) {
+		t.Errorf("uploaded log leaks the secret: %q", calls[0].body)
+	}
+	if !strings.Contains(calls[0].body, "password="+redact.Mask) {
+		t.Errorf("uploaded log = %q, want the masked health check body", calls[0].body)
+	}
+	if !strings.Contains(calls[0].body, "step verify failed") {
+		t.Errorf("uploaded log = %q, want the step-failed line", calls[0].body)
 	}
 }
 
