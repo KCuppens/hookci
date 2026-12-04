@@ -100,6 +100,7 @@ func (e *Engine) Start(ctx context.Context, runID string) error {
 		return err
 	}
 	x := e.newExecution(run)
+	defer x.log.closeFile()
 	if err := x.transition(ctx, store.DeployRunning, -1); err != nil {
 		return err
 	}
@@ -128,6 +129,7 @@ func (e *Engine) Resume(ctx context.Context, runID string) error {
 		return fmt.Errorf("deploy: resume %s: %w", runID, err)
 	}
 	x := e.newExecution(run)
+	defer x.log.closeFile()
 	if err := x.transition(ctx, store.DeployRunning, -1); err != nil {
 		return err
 	}
@@ -157,6 +159,7 @@ func (e *Engine) Retry(ctx context.Context, runID string) error {
 	retryOf := run.RetryOfState
 	run.RetryOfState = ""
 	x := e.newExecution(run)
+	defer x.log.closeFile()
 	failed := slices.IndexFunc(steps, func(s store.DeployStep) bool { return s.Status == store.StepFailed })
 	if retryOf == store.DeployInterrupted && failed < 0 {
 		from, outputs := resumePoint(steps)
@@ -639,6 +642,17 @@ func (l *runLog) finish() []string {
 		l.tail.partial = nil
 	}
 	return l.tail.lines()
+}
+
+// closeFile closes the log file, if any, on every way out of a run,
+// including an interrupt or a store error before finish. Closing a file
+// finish already closed only returns an error, which is ignored.
+func (l *runLog) closeFile() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.file != nil {
+		_ = l.file.Close()
+	}
 }
 
 // lineTail keeps the last TailLines lines written to it in a ring.
